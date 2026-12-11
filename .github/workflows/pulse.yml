@@ -1,0 +1,56 @@
+# Dead-man switch for a home Mac mini. [신625 · 척추② 생명선]
+# The Mac writes `<epoch> <iso>` into the repository variable MAC_PULSE every 5 minutes.
+# This job runs on GitHub's servers every 5 minutes. If the pulse is older than STALE_MIN
+# (default 12) it fails the run -> GitHub e-mails the owner; if secrets TG_TOKEN/TG_CHAT
+# exist it also sends one Telegram message. Throttle (stateless): the first two checks after
+# the pulse goes stale, then once an hour. workflow_dispatch drill=1 rings on purpose.
+name: mac-pulse
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      drill:
+        description: "1 = drill (ring regardless of the pulse)"
+        required: false
+        default: "0"
+permissions: {}
+concurrency:
+  group: mac-pulse
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: pulse age
+        env:
+          PULSE: ${{ vars.MAC_PULSE }}
+          STALE_MIN: ${{ vars.STALE_MIN || '12' }}
+          DRILL: ${{ inputs.drill || '0' }}
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT: ${{ secrets.TG_CHAT }}
+        run: |
+          now=$(date -u +%s)
+          ts=$(printf '%s' "$PULSE" | awk '{print $1}')
+          case "$ts" in ''|*[!0-9]*) ts=0 ;; esac
+          age=$(( (now - ts) / 60 ))
+          echo "pulse age=${age}min limit=${STALE_MIN}min drill=${DRILL}"
+          if [ "$DRILL" != "1" ] && [ "$age" -lt "$STALE_MIN" ]; then exit 0; fi
+          ring=0
+          if [ "$DRILL" = "1" ] || [ "$age" -lt $((STALE_MIN + 10)) ] || [ $((age % 60)) -lt 5 ]; then ring=1; fi
+          if [ "$DRILL" = "1" ]; then
+            msg="[시험] 맥미니 생존 경보 시험 — 실제 장애 아님 (마지막 심장박동 ${age}분 전)"
+          else
+            msg="🚨 맥미니 심장박동 ${age}분째 끊김 — 맥 밖(GitHub)에서 보내는 경보. 화면 로그인·전원·네트워크 확인."
+          fi
+          if [ "$ring" = "1" ] && [ -n "$TG_TOKEN" ] && [ -n "$TG_CHAT" ]; then
+            curl -sS -m 20 -o /dev/null -w "telegram http=%{http_code}\n" \
+              "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+              --data-urlencode "chat_id=${TG_CHAT}" --data-urlencode "text=${msg}" || true
+          fi
+          if [ "$ring" = "1" ]; then
+            echo "::error title=mac-pulse::${msg}"
+            exit 1
+          fi
+          echo "::warning title=mac-pulse::stale ${age}min (throttled, no ring this run)"
