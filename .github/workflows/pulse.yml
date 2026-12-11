@@ -5,6 +5,7 @@
 # exist it also sends one Telegram message. Throttle (stateless): the first two checks after
 # the pulse goes stale, then once an hour. workflow_dispatch drill=1 rings on purpose.
 name: mac-pulse
+# schedule re-register 2026-12-12
 on:
   schedule:
     - cron: "*/5 * * * *"
